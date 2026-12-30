@@ -1,0 +1,126 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>lem-in visualizer</title>
+<style>
+body{margin:0;background:#14161c;color:#eee;font:14px sans-serif;overflow:hidden}
+canvas{display:block;touch-action:none;cursor:grab}
+#bar{position:fixed;bottom:12px;left:12px;right:12px;display:flex;gap:10px;align-items:center}
+#seek{flex:1}
+</style>
+<canvas id="c"></canvas>
+<div id="bar">
+  <button id="play">Pause</button>
+  <input id="seek" type="range" min="0" step="0.01" value="0">
+  <label>Speed <input id="speed" type="range" min="0.25" max="8" step="0.25" value="1"></label>
+  <span id="info"></span>
+</div>
+<script>
+const d = /*DATA*/null;
+const $ = id => document.getElementById(id);
+const canvas = $('c'), g = canvas.getContext('2d');
+
+// states[t][i] is the room of ant i after t turns.
+const states = [Array(d.ants).fill(d.start)];
+for (const turn of d.turns) {
+  const next = states[states.length - 1].slice();
+  for (const m of turn) next[m.ant - 1] = m.room;
+  states.push(next);
+}
+
+// Centre the colony and scale it into a square of side 2.
+const xs = d.rooms.map(r => r.x), ys = d.rooms.map(r => r.y);
+const mid = v => v.reduce((a, b) => Math.min(a, b)) / 2 + v.reduce((a, b) => Math.max(a, b)) / 2;
+const cx = mid(xs), cy = mid(ys);
+const size = d.rooms.reduce((s, r) => Math.max(s, Math.abs(r.x - cx), Math.abs(r.y - cy)), 1);
+const pos = d.rooms.map(r => [(r.x - cx) / size, 0, (r.y - cy) / size]);
+
+let yaw = 0.4, pitch = 0.8, zoom = 1, time = 0, playing = true, last = 0, drag = null;
+
+function project([x, y, z]) {
+  const rx = x * Math.cos(yaw) - z * Math.sin(yaw);
+  const rz = x * Math.sin(yaw) + z * Math.cos(yaw);
+  const ry = y * Math.cos(pitch) - rz * Math.sin(pitch);
+  const depth = rz * Math.cos(pitch) + y * Math.sin(pitch);
+  const k = 4 / (4 + depth);
+  const s = Math.min(canvas.width, canvas.height) * 0.38 * zoom * k;
+  return {x: canvas.width / 2 + rx * s, y: canvas.height / 2 - ry * s, k, depth};
+}
+
+function ball(p, radius, color) {
+  const r = radius * p.k * zoom;
+  const shade = g.createRadialGradient(p.x - r / 3, p.y - r / 3, r / 8, p.x, p.y, r);
+  shade.addColorStop(0, '#fff');
+  shade.addColorStop(0.35, color);
+  shade.addColorStop(1, '#000');
+  g.fillStyle = shade;
+  g.beginPath();
+  g.arc(p.x, p.y, r, 0, 2 * Math.PI);
+  g.fill();
+}
+
+function label(text, p, dy) {
+  g.fillStyle = '#eee';
+  g.textAlign = 'center';
+  g.fillText(text, p.x, p.y + dy);
+}
+
+function draw() {
+  canvas.width = innerWidth;
+  canvas.height = innerHeight;
+  g.strokeStyle = '#667';
+  g.lineWidth = 3;
+  for (const [a, b] of d.links) {
+    const p = project(pos[a]), q = project(pos[b]);
+    g.beginPath();
+    g.moveTo(p.x, p.y);
+    g.lineTo(q.x, q.y);
+    g.stroke();
+  }
+
+  const t = Math.min(Math.floor(time), d.turns.length), f = time - t;
+  const now = states[t], next = states[t + 1] || now;
+  let waiting = 0, arrived = 0;
+  const things = d.rooms.map((room, i) => {
+    const p = project(pos[i]);
+    const color = i === d.start ? '#3c6' : i === d.end ? '#e55' : '#58c';
+    return {depth: p.depth, paint() { ball(p, 16, color); label(room.name, p, 32); }};
+  });
+  for (let i = 0; i < d.ants; i++) {
+    const a = now[i], b = next[i];
+    if (a === b && a === d.start) { waiting++; continue; }
+    if (a === b && a === d.end) { arrived++; continue; }
+    const at = pos[a].map((v, j) => v + (pos[b][j] - v) * f);
+    at[1] = 0.08 + (a === b ? 0 : 0.2 * Math.sin(Math.PI * f));
+    const p = project(at);
+    things.push({depth: p.depth - 0.05, paint() { ball(p, 9, '#fa3'); label('L' + (i + 1), p, -13); }});
+  }
+  things.sort((a, b) => b.depth - a.depth).forEach(o => o.paint());
+  $('info').textContent = `Turn ${Math.ceil(time)}/${d.turns.length} · waiting ${waiting} · arrived ${arrived}`;
+}
+
+function frame(ms) {
+  if (playing) time = Math.min(d.turns.length, time + Math.min(ms - last, 100) / 1000 * $('speed').value);
+  last = ms;
+  $('seek').value = time;
+  draw();
+  requestAnimationFrame(frame);
+}
+
+$('seek').max = d.turns.length;
+$('seek').oninput = e => { time = Number(e.target.value); playing = false; $('play').textContent = 'Play'; };
+$('play').onclick = () => {
+  playing = !playing;
+  if (playing && time >= d.turns.length) time = 0;
+  $('play').textContent = playing ? 'Pause' : 'Play';
+};
+canvas.onpointerdown = e => { drag = e; canvas.setPointerCapture(e.pointerId); };
+canvas.onpointerup = () => drag = null;
+canvas.onpointermove = e => {
+  if (!drag) return;
+  yaw += (e.clientX - drag.clientX) * 0.01;
+  pitch = Math.max(0.1, Math.min(1.5, pitch + (e.clientY - drag.clientY) * 0.01));
+  drag = e;
+};
+canvas.onwheel = e => zoom = Math.max(0.3, Math.min(5, zoom * (e.deltaY < 0 ? 1.1 : 0.9)));
+requestAnimationFrame(frame);
+</script>
